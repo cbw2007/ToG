@@ -1,3 +1,4 @@
+import hashlib
 import re
 import os
 import json
@@ -173,6 +174,17 @@ def pages_embedding_search_only_para(related_passage):
     else:
         return []
 
+def model_filename_component(model):
+    # Preserve existing names when they are portable and reasonably short.
+    reserved = re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", model.split(".")[0], re.IGNORECASE)
+    if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}", model) and not model.endswith(".") and not reserved:
+        return model
+
+    label = re.sub(r"[^A-Za-z0-9_-]+", "-", model).strip("-")[:64] or "model"
+    digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:12]
+    return f"{label}-{digest}"
+
+
 def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Total_Related_Senteces, cluster_chain_of_entities, dataset,end_mode,remark,args):
     data_dict = {"question": question,
                  'ground_truth': ground_truth,
@@ -183,8 +195,9 @@ def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Tota
 
     tp = '_TP' if args.topic_prune else ''
     rc = '_RC' if args.relation_prune_combination else ''
+    model_name = model_filename_component(args.LLM_type)
     filename = "shot-{}-{}-{}-w{}d{}s{}sw{}_{}".format(
-        args.LLM_type,
+        model_name,
         args.dataset,
         args.embedding_model_name,
         args.width,
@@ -197,11 +210,11 @@ def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Tota
         filename += '_slf{}'.format(args.self_consistency_threshold)
     filename += tp + rc + '.json'
     if args.gpt_only:
-        filename = '{}_{}.json'.format(args.LLM_type,args.dataset)
+        filename = '{}_{}.json'.format(model_name,args.dataset)
 
     if os.path.exists(filename):
 
-        with open(filename, "r") as f:
+        with open(filename, "r", encoding="utf-8") as f:
             content = f.read()
             if content.endswith("]"):
 
@@ -213,7 +226,7 @@ def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Tota
     else:
         content = "["+json.dumps(data_dict, ensure_ascii=False, indent=4) + "]"
 
-    with open(filename, "w") as f:
+    with open(filename, "w", encoding="utf-8") as f:
         f.write(content)
 
 

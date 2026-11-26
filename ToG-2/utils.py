@@ -1,12 +1,9 @@
 import json
-import time
-import openai
 import re
 import os
 from prompt_list import *
 from rank_bm25 import BM25Okapi
 from sentence_transformers import util
-from openai import OpenAI
 
 def retrieve_top_docs(query, docs, model, width=3):
     query_emb = model.encode(query)
@@ -50,101 +47,6 @@ def clean_relations_bm25_sent(topn_relations, topn_scores, entity_id, head_relat
         i+=1
     return True, relations
 
-
-def run_llm(prompt, temperature, max_tokens, opeani_api_keys, engine="gpt-3.5-turbo", n=1):
-
-    if "llama" in engine.lower():
-        openai_api_key = "EMPTY"
-        openai_api_base = "http://localhost:7788/v1"
-
-        client = OpenAI(
-            api_key=openai_api_key,
-            base_url=openai_api_base,
-        )
-
-        models = client.models.list()
-        engine = models.data[0].id
-        print(engine)
-    else:
-        client = openai.OpenAI(api_key=opeani_api_keys, base_url="<your_api_url>")
-
-
-    sys_prompt = '''You are a helpful assistant'''
-    messages = [{"role":"system","content":sys_prompt}]
-    message_prompt = {"role":"user","content":prompt}
-    messages.append(message_prompt)
-
-    f = 4
-    while(f > 0):
-        if f == 2:
-            engine = "gpt-3.5-turbo-16k"    # In case of too long input
-        try:
-                response = client.chat.completions.create(
-                        model=engine,
-                        messages = messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        frequency_penalty=0,
-                        presence_penalty=0,
-                        n=n)
-                if n > 1:
-                    return response
-                else:
-                    result = response.choices[0].message.content
-                f = -1
-                return result
-        except Exception as e:
-            print(e)
-            time.sleep(10)
-            f -= 1
-    return ''
-
-def run_llm_cnfin(prompt, temperature, max_tokens, opeani_api_keys, engine="gpt-3.5-turbo", n=1):
-
-    if "llama" in engine.lower():
-        openai_api_key = "EMPTY"
-        openai_api_base = "http://localhost:7788/v1"
-
-        client = OpenAI(
-            api_key=openai_api_key,
-            base_url=openai_api_base,
-        )
-
-        models = client.models.list()
-        engine = models.data[0].id
-        print(engine)
-    else:
-        client = openai.OpenAI(api_key=opeani_api_keys, base_url="https://api.gptsapi.net/v1")
-
-    sys_prompt = '''你是一个专业的中文金融助手，被设计用于以JSON形式回答问题.'''
-    messages = [{"role":"system","content":sys_prompt}]
-    message_prompt = {"role":"user","content":prompt}
-    messages.append(message_prompt)
-
-    f = 4
-    while(f > 0):
-        if f == 2:
-            engine = "gpt-3.5-turbo-16k"
-        try:
-                response = client.chat.completions.create(
-                        model=engine,
-                        messages = messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        frequency_penalty=0,
-                        presence_penalty=0,
-                        n=n)
-                if n > 1:
-                    return response
-                else:
-                    result = response.choices[0].message.content
-                f = -1
-                return result
-        except Exception as e:
-            print(e)
-            time.sleep(10)
-            f -= 1
-    return ''
 
 def all_unknown_entity(entity_candidates):
     return all(candidate == "UnName_Entity" for candidate in entity_candidates)
@@ -206,7 +108,7 @@ def if_true(prompt):
 
 def generate_without_explored_paths(question, args):
     prompt = cot_prompt + "\n\nQ: " + question + "\nA:"
-    response = run_llm(prompt, args.temperature_reasoning, args.max_length, args.opeani_api_keys, args.LLM_type)
+    response = args.llm.complete(prompt, args.temperature_reasoning, args.max_length, args.LLM_type)
     return response
 
 
@@ -218,7 +120,7 @@ def generate_only_with_sentences(question,Total_Related_Senteces, args):
 
     prompt = only_with_sentences_prompt + "\n\nQ: " + question +'\nRelated Information: \n' + related_sentences_prompt+"\nA:"
 
-    response = run_llm(prompt, args.temperature_reasoning, args.max_length, args.opeani_api_keys, args.LLM_type)
+    response = args.llm.complete(prompt, args.temperature_reasoning, args.max_length, args.LLM_type)
     return response
 
 def query_reformulate_clue(original_question, answer,args):
@@ -233,7 +135,7 @@ def query_reformulate_clue(original_question, answer,args):
         return original_question
     else:
         prompt = prompt_rq.format(original_question, answer)
-        response = run_llm(prompt, 0, 20, args.opeani_api_keys, args.LLM_type)
+        response = args.llm.complete(prompt, 0, 20, args.LLM_type)
         match = re.search(r'\{(.*?)\}', response)
         return match.group(1) if match else original_question
         
@@ -264,7 +166,7 @@ def generate_only_with_gpt(question, args):
     else:
         prompt = cot_prompt + question + "\nAnswer:"
 
-    response = run_llm(prompt, args.temperature_reasoning, args.max_length, args.opeani_api_keys, args.LLM_type)
+    response = args.llm.complete(prompt, args.temperature_reasoning, args.max_length, args.LLM_type)
     return response
 
 def self_consistency(question, data, idx, args):
@@ -274,35 +176,22 @@ def self_consistency(question, data, idx, args):
         else:
             return fever_s1_prompt_demonstration + "Q: " + question.strip() + "\nA: "
 
-    def get_cot_sc_results(data_point, cot_prompt, args, k = 10):
-        cot_sc_responses = run_llm(cot_prompt, 0.7, args.max_length, args.opeani_api_keys, args.LLM_type, n=10)
-
-        if cot_sc_responses is not None:
-            all_cot_text_response = [choice.message.content.strip() for choice in cot_sc_responses.choices]
-            all_cot_results = []
-
-            for x in all_cot_text_response:
-                if "The answer is" in x:
-                    all_cot_results.append(x.split("The answer is")[1].strip().lower())
-                else:
-                    None
-
-            all_cot_results = all_cot_results[:k]
-            if len(all_cot_results) > 0:
-                most_common_answer = max(set(all_cot_results), key=all_cot_results.count)
-                most_common_answer_indices = [i for i, x in enumerate(all_cot_results) if x == most_common_answer]
-                sc_score = float(len(most_common_answer_indices)) / k
-                cot_answer = all_cot_results[0]
-                cot_sc_text_response = all_cot_text_response[most_common_answer_indices[0]]
-                cot_sc_answer = most_common_answer
-            else:
-                cot_sc_answer = ""
-                cot_sc_text_response = 'No answer found'
-                sc_score = 0
-
+    def get_cot_sc_results(data_point, cot_prompt, args, k=10):
+        samples = args.llm.sample(cot_prompt, 0.7, args.max_length, args.LLM_type, count=k)
+        parsed_samples = [
+            (sample.split("The answer is")[1].strip().lower(), sample.strip())
+            for sample in samples
+            if "The answer is" in sample
+        ]
+        if parsed_samples:
+            answers = [answer for answer, _ in parsed_samples]
+            cot_sc_answer = max(set(answers), key=answers.count)
+            sc_score = answers.count(cot_sc_answer) / k
+            cot_sc_text_response = next(text for answer, text in parsed_samples if answer == cot_sc_answer)
         else:
-            raise Exception("Stage 1: OpenAI API call failed")
-
+            cot_sc_answer = ""
+            cot_sc_text_response = 'No answer found'
+            sc_score = 0
         data_point["cot_sc_score"] = sc_score
         data_point["cot_sc_response"] = cot_sc_text_response
         data_point["cot_sc_answer"] = cot_sc_answer

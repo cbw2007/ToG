@@ -1,7 +1,10 @@
-import time,openai,json,random,heapq,math
+import json
+import random
+import heapq
+import math
 from utils import *
 from search import *
-from openai import OpenAI
+from llm import FINANCE_SYSTEM_PROMPT, parse_json_object
 
 def transform_relation(wiki_relation):
     relation_without_prefix = wiki_relation.replace("wiki.relation.", "").replace("_", " ")
@@ -135,7 +138,7 @@ def construct_entity_find_prompt(question,topic_entity_name, relation, entity_ca
 
 def relation_prune_all(all_entity_relations, question, args):
     prompt = construct_all_relation_prune_prompt(question, all_entity_relations, args)
-    result = run_llm(prompt, args.temperature_exploration, args.max_length, args.opeani_api_keys, args.LLM_type_rp)
+    result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp)
     flag, retrieve_relations_with_scores = clean_relation_all_e(result, all_entity_relations)
     if flag:
         return retrieve_relations_with_scores
@@ -150,17 +153,18 @@ def relation_search_prune(entity_id, entity_name, pre_relations, pre_head, quest
     if args.remove_unnecessary_rel:
         head_relations = [relation for relation in head_relations if not abandon_rels(relation)]
         tail_relations = [relation for relation in tail_relations if not abandon_rels(relation)]
+    head_relations = set(head_relations)
+    tail_relations = set(tail_relations)
     if pre_head:
-        tail_relations = set(tail_relations) - set(pre_relations)
-        head_relations = set(head_relations)
+        tail_relations.difference_update(pre_relations)
     else:
-        head_relations = set(head_relations) - set(pre_relations)
+        head_relations.difference_update(pre_relations)
 
     total_relations = list(head_relations|tail_relations)
     total_relations.sort()
 
     prompt = construct_relation_prune_prompt(question, entity_name, total_relations, args)
-    result = run_llm(prompt, args.temperature_exploration, args.max_length, args.opeani_api_keys, args.LLM_type)
+    result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp)
     flag, retrieve_relations_with_scores = clean_relations(result, entity_id, head_relations,args)
     if flag:
         return retrieve_relations_with_scores
@@ -252,12 +256,13 @@ def relation_search_prune_fin(entity_name, question, pre_triples, args):
     max_attempts = 3
     prompt = prompt.format(question, pre_triples, entity_name)
     for attempt in range(max_attempts):
-        result = run_llm_json(prompt, args.temperature_exploration, args.max_length, args.opeani_api_keys,args,
-                              args.LLM_type)
-        print(result,type(result))
+        result = args.llm.complete_json(
+            prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp,
+            system_prompt=FINANCE_SYSTEM_PROMPT,
+        )
         try:
-            result = json.loads(result)
-        except json.decoder.JSONDecodeError:
+            result = parse_json_object(result)
+        except ValueError:
             if attempt == max_attempts - 1:
                 raise ValueError("尝试了 3 次，仍未获取到有效的'关系'字段")
             else:
@@ -288,66 +293,7 @@ def relation_search(entity_id, entity_name, pre_relations, pre_head, question, a
     total_relations = h + t
     return total_relations
 
-def run_llm_json(prompt, temperature, max_tokens, openai_api_keys, args, engine="gpt-3.5-turbo"):
-    if "llama" in engine.lower():
-        openai_api_key = "EMPTY"
-        openai_api_base = "http://localhost:7788/v1"
-
-        client = OpenAI(
-            api_key=openai_api_key,
-            base_url=openai_api_base,
-        )
-
-        models = client.models.list()
-        engine = models.data[0].id
-        print(engine)
-        res_format = {"type": "text"}
-    else:
-        client = openai.OpenAI(api_key=openai_api_keys, base_url="")
-        res_format = {"type": "json_object"}
-
-    if 'llama' in engine.lower():
-        if "fin" in args.dataset:
-            sys_prompt = '''你是一个专业的中文金融助手，被设计用于以JSON形式回答问题.'''
-        else:
-            sys_prompt = '''You are a helpful assistant designed to output JSON.'''
-        messages = [{"role": "system", "content": sys_prompt}]
-        message_prompt = {"role": "user", "content": prompt}
-        messages.append(message_prompt)
-    else:
-        sys_prompt = '''You are a helpful assistant designed to output JSON.'''
-        messages = [{"role": "system", "content": sys_prompt}]
-        message_prompt = {"role": "user", "content": prompt}
-        messages.append(message_prompt)
-
-    f = 3
-    while (f > 0):
-        try:
-            response = client.chat.completions.create(
-                model=engine,
-                response_format=res_format,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                frequency_penalty=0,
-                presence_penalty=0)
-            result = response.choices[0].message.content
-            f = -1
-        except Exception as e:
-            print(e)
-            f -= 1
-            time.sleep(5)
-
-    return result
-
 def topic_e_prune(question, entities, args):
-    def extract_output(text):
-
-        match = re.search(r'Output:\s*(\{.*?\})', text, re.DOTALL)
-        if match:
-            return match.group(1)
-        else:
-            return ""
     def construct_topic_prune_prompt(question, entities):
         entities_json_string = json.dumps(entities)
         prompt = 'question: ' + question + '\ntopic entities:\n' + entities_json_string + '\nOutput:'
@@ -356,20 +302,12 @@ def topic_e_prune(question, entities, args):
 
     prompt = construct_topic_prune_prompt(question, entities)
     prompt = topic_prune_demos + '\n' + prompt
-    results = run_llm_json(prompt, args.temperature_exploration, args.max_length, args.opeani_api_keys, args,args.LLM_type)
-    if 'llama' in args.LLM_type:
-        json_str = extract_output(results).strip()
-        try:
-            results = json.loads(json_str)
-        except ValueError:
-            print("Entity prune failed, output original entities")
-            return entities
-    else:
-        try:
-            results = json.loads(results)
-        except Exception as e:
-            print("Entity prune failed, output original entities. Error result:{}. Error Info{}".format(results, e))
-            return entities
+    response = args.llm.complete_json(prompt, args.temperature_exploration, args.max_length, args.LLM_type)
+    try:
+        results = parse_json_object(response)
+    except ValueError:
+        print("Entity prune failed, output original entities")
+        return entities
 
     print('Select:\n' + ' '.join(results))
     return results
@@ -456,7 +394,7 @@ def entity_find(question, entity_candidates, topic_entity_name, relation, args):
     print(check_prompt)
     print('-----------entity_find end check_prompt-----------')
 
-    result = run_llm(prompt, args.temperature_exploration, args.max_length, args.opeani_api_keys, args.LLM_type)
+    result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type)
     
     print('-----------entity_find result-----------')
     print(result)
@@ -689,7 +627,7 @@ def para_rank_topk(question, Indepth_total_candidates, args, emb_model,k = 10):
 
 def question_clearify(question, args, clue = ''):
     system_prompt = prompt_requery_clue + question + "\nClues:"+ clue +'\nOutput:'
-    result = run_llm(system_prompt, 0, 512, args.opeani_api_keys, args.LLM_type)
+    result = args.llm.complete(system_prompt, 0, 512, args.LLM_type)
     result = extract_answer(result)
     if result:
         return result
@@ -757,7 +695,7 @@ def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluste
     check_prompt += "\n### Knowledge Triplets:\n" + chain_prompt +'\n### Retrieved References:\n' + related_sentences_prompt + '\n### Answer:'
 
     final_prompt = system_prompt + check_prompt
-    response = run_llm(final_prompt, args.temperature_reasoning, args.max_length, args.opeani_api_keys, args.LLM_type)
+    response = args.llm.complete(final_prompt, args.temperature_reasoning, args.max_length, args.LLM_type)
 
     print('-----------reasoning result-----------')
     print(response)
@@ -796,7 +734,10 @@ def reasoning_fin(question, Indepth_total_candidates, Total_Related_Senteces, cl
 
 
     final_prompt = prompt_reasoning_finqa_query_change_3shot + check_prompt
-    response = run_llm_cnfin(final_prompt, args.temperature_reasoning, args.max_length, args.opeani_api_keys, args.LLM_type)
+    response = args.llm.complete(
+        final_prompt, args.temperature_reasoning, args.max_length, args.LLM_type,
+        system_prompt=FINANCE_SYSTEM_PROMPT,
+    )
 
     print('-----------reasoning result-----------')
     print(response)

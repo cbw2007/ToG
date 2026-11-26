@@ -1,13 +1,7 @@
 import argparse
-import statistics
-from pathlib import Path
-from client import *
-from utils import *
-from search import *
-import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-import torch
-from wiki_func import *
+import os
+
+from llm import LLMClient
 
 parser = argparse.ArgumentParser()
 
@@ -28,13 +22,10 @@ parser.add_argument("--depth", type=int,
                     default=3, help="choose the search depth of ToG.")
 parser.add_argument("--remove_unnecessary_rel", type=bool,
                     default=True, help="whether removing unnecessary relations.")
-parser.add_argument("--LLM_type", type=str,
-                    default='gpt-3.5-turbo', choices=['gpt-3.5-turbo', 'llama','gpt-4o'], help="base LLM model.")
-parser.add_argument("--LLM_type_rp", type=str,
-                    default="gpt-3.5-turbo", choices=["gpt-3.5-turbo-16k",'gpt-4o'],help="base LLM model.")
-parser.add_argument("--opeani_api_keys", type=str,
-                    default='<your_api_key>',
-                    help="if the LLM_type is gpt-3.5-turbo or gpt-4, you need add your own openai api keys.")
+parser.add_argument("--LLM_type", default="gpt-3.5-turbo", help="Main chat model ID.")
+parser.add_argument("--LLM_type_rp", help="Relation pruning model ID. Defaults to the main model.")
+parser.add_argument("--api-base", help="Chat API base URL, including its version path. Overrides TOG_API_BASE.")
+parser.add_argument("--api-key", "--opeani_api_keys", dest="api_key", help="Overrides the API key environment variables.")
 parser.add_argument("--addr_list", type=str,
                     default="server_urls.txt", help="The address of the Wikidata service.")
 parser.add_argument("--embedding_model_name", type=str, default="bge-bi")
@@ -62,9 +53,24 @@ parser.add_argument(
     default=(1, 1)
 )
 
+parser.add_argument("--output", help="File for self-consistency data.")
 args = parser.parse_args()
-parser.add_argument("--output", type=str, default='{}_self_consistency'.format(args.dataset))
-args = parser.parse_args()
+if args.output is None:
+    args.output = f"{args.dataset}_self_consistency"
+if args.LLM_type_rp is None:
+    args.LLM_type_rp = args.LLM_type
+try:
+    args.llm = LLMClient((args.LLM_type, args.LLM_type_rp), args.api_base, args.api_key)
+except ValueError as error:
+    parser.error(str(error))
+
+from client import *
+from utils import *
+from search import *
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from wiki_func import *
+
 start = args.start
 datas, question_string = prepare_dataset(args.dataset)
 
@@ -171,7 +177,7 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
             check_prompt = '### Question:' + question
             system_prompt = vanilla_prompt_reasoning_qa_2shot
         final_prompt = system_prompt + '\n' + check_prompt + '\n' + references + '\n'
-        answer = run_llm(final_prompt, 0, 512, args.opeani_api_keys)
+        answer = args.llm.complete(final_prompt, 0, 512, args.LLM_type)
         return answer, [], [], [], '', ''
 
     pre_relations = [''] * len(topic_entity)

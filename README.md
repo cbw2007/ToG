@@ -24,6 +24,22 @@ The required libraries can be found in `requirements.txt`.
 
 
 ## How to run
+
+### OpenRouter and other OpenAI-compatible APIs
+
+Run from `ToG-2`. Set `OPENROUTER_API_KEY` in your environment, then run this PowerShell example with a model ID available to your account.
+
+```powershell
+Set-Location ToG-2
+python main_tog2.py --dataset hotpot_e --samples 1 --max_length 512 --embedding_model_name bm25 --api-base https://openrouter.ai/api/v1 --LLM_type openai/gpt-4o
+```
+
+- `--LLM_type_rp` sets the relation-pruning model. By default it uses `--LLM_type`.
+- `--api-base` overrides `TOG_API_BASE`. Use the provider's versioned base URL, such as `https://openrouter.ai/api/v1`. The default remote URL is `https://api.openai.com/v1`.
+- `--api-key` (also accepted as `--opeani_api_keys`) overrides `TOG_API_KEY`. If neither is set, the official OpenRouter and OpenAI URLs use `OPENROUTER_API_KEY` and `OPENAI_API_KEY`, respectively. For a custom gateway, set `TOG_API_KEY` to its key.
+- `--LLM_type llama` with no configured API base uses the local server at `http://localhost:7788/v1` and selects its first advertised model.
+- Self-consistency uses ten separate completion requests per uncached question on OpenRouter and custom gateways.
+
 ### Upon successfully installing all the necessary configurations, you can proceed to execute ToG directly by employing the following command:
 
 ```sh
