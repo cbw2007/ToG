@@ -2,6 +2,7 @@ import json
 import random
 import heapq
 import math
+from decisions import decide, rank_relations, rerank, verdict
 from utils import *
 from search import *
 from llm import FINANCE_SYSTEM_PROMPT, parse_json_object
@@ -137,6 +138,11 @@ def construct_entity_find_prompt(question,topic_entity_name, relation, entity_ca
     return final_prompt,check_prompt
 
 def relation_prune_all(all_entity_relations, question, args):
+    if 'relation' in getattr(args, 'decision_stages', ()):
+        candidates = [edge for edges in all_entity_relations.values() for edge in edges]
+        selected = rank_relations(question, candidates, args)
+        if selected is not None:
+            return selected
     prompt = construct_all_relation_prune_prompt(question, all_entity_relations, args)
     result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp)
     flag, retrieve_relations_with_scores = clean_relation_all_e(result, all_entity_relations)
@@ -160,6 +166,13 @@ def relation_search_prune(entity_id, entity_name, pre_relations, pre_head, quest
     else:
         head_relations.difference_update(pre_relations)
 
+    if 'relation' in getattr(args, 'decision_stages', ()):
+        candidates = [dict(entity_id=entity_id, entity_name=entity_name, relation=r, head=head)
+                      for head, relations in [(True, head_relations), (False, tail_relations)]
+                      for r in sorted(relations)]
+        selected = rank_relations(question, candidates, args)
+        if selected is not None:
+            return selected
     total_relations = list(head_relations|tail_relations)
     total_relations.sort()
 
@@ -294,6 +307,13 @@ def relation_search(entity_id, entity_name, pre_relations, pre_head, question, a
     return total_relations
 
 def topic_e_prune(question, entities, args):
+    if 'topic' in getattr(args, 'decision_stages', ()):
+        questions = {eid: {'type': 'noul', 'instructions':
+                     f'Is {name} ({eid}) a useful starting entity for finding the answer?'}
+                     for eid, name in entities.items()}
+        values = decide('topic', question, questions, args)
+        if values is not None:
+            return {eid: name for eid, name in entities.items() if values[eid] >= args.decision_topic_threshold}
     def construct_topic_prune_prompt(question, entities):
         entities_json_string = json.dumps(entities)
         prompt = 'question: ' + question + '\ntopic entities:\n' + entities_json_string + '\nOutput:'
@@ -553,6 +573,8 @@ def para_rank_topk(question, Indepth_total_candidates, args, emb_model,k = 10):
         top_k_paragraphs.append({'entity_name': e_name, 'paragraph': text, 'score': score, 'entity_id': e_id, 'relation': rel, 'topic_entitie': topic_e, 'head': h})
 
     top_k_paragraphs.reverse()
+    if 'rerank' in getattr(args, 'decision_stages', ()):
+        top_k_paragraphs = rerank(question, top_k_paragraphs, 'paragraph', k, args)
     entities_with_score = {}
     alpha = 0.8
     for rank, paragraph in enumerate(top_k_paragraphs, start=1):
@@ -621,7 +643,7 @@ def question_clearify(question, args, clue = ''):
     else:
         return question
 
-def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluster_chain_of_entities, args, clue):
+def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluster_chain_of_entities, args, clue, final_hop=False):
     def num_tokens_from_string(string: str) -> int:
         """Returns the number of tokens in a text string."""
         import tiktoken
@@ -682,6 +704,19 @@ def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluste
     check_prompt += "\n### Knowledge Triplets:\n" + chain_prompt +'\n### Retrieved References:\n' + related_sentences_prompt + '\n### Answer:'
 
     final_prompt = system_prompt + check_prompt
+    stages = getattr(args, 'decision_stages', ())
+    if 'verdict' in stages and 'fever' in args.dataset:
+        label = verdict(check_prompt, args)
+        if label:
+            return final_hop or label != 'NOT ENOUGH INFO', '{' + label + '}', check_prompt
+    elif 'stop' in stages:
+        result = decide('stop', check_prompt, {'ready': {'type': 'noul', 'instructions':
+                        'Does the supplied evidence suffice to answer every part of the question?'}}, args)
+        if result is not None:
+            if result['ready'] < args.decision_stop_threshold:
+                return False, '', check_prompt
+            prompt = 'Answer from the evidence. Enclose the final answer in braces.\n' + check_prompt
+            return True, args.llm.complete(prompt, args.temperature_reasoning, args.max_length, args.LLM_type), prompt
     response = args.llm.complete(final_prompt, args.temperature_reasoning, args.max_length, args.LLM_type)
 
     print('-----------reasoning result-----------')

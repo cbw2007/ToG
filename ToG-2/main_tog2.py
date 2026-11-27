@@ -2,6 +2,7 @@ import argparse
 import os
 
 from llm import LLMClient
+from decisions import decision_connection, parse_stages, rerank, verdict
 from client import QLeverQueryError, QLeverWikidataClient
 
 
@@ -13,6 +14,11 @@ def parse_bool(value):
 
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--decision_stages", type=parse_stages, default=(),
+                    help="Comma-separated relation,topic,stop,verdict,rerank or all.")
+parser.add_argument("--decision_stop_threshold", type=float, default=0.8)
+parser.add_argument("--decision_topic_threshold", type=float, default=0.5)
+parser.add_argument("--decision_model", default="typesafe/jev-1.14")
 
 parser.add_argument("--dataset", type=str,
                     default="hotpot_e", help="choose the dataset.")
@@ -33,18 +39,18 @@ parser.add_argument("--remove_unnecessary_rel", type=bool,
                     default=True, help="whether removing unnecessary relations.")
 parser.add_argument("--LLM_type", default="gpt-3.5-turbo", help="Main chat model ID.")
 parser.add_argument("--LLM_type_rp", help="Relation pruning model ID. Defaults to the main model.")
-parser.add_argument("--api-base", help="Chat API base URL, including its version path. Overrides TOG_API_BASE.")
+parser.add_argument("--api-base", help="Shared chat and Decisions API base. A trailing /v1 becomes /alpha/decisions for decision requests. Overrides TOG_API_BASE.")
 parser.add_argument("--api-key", "--opeani_api_keys", dest="api_key", help="Overrides the API key environment variables.")
 parser.add_argument("--qlever-endpoint",
                     help="Wikidata QLever SPARQL URL. Overrides TOG_QLEVER_ENDPOINT.")
 parser.add_argument("--embedding_model_name", type=str, default="bge-bi")
-parser.add_argument("--relation_prune", type=bool, default=True, help="whether to prune the relation")
-parser.add_argument("--relation_prune_combination", type=bool, default=True,
+parser.add_argument("--relation_prune", type=parse_bool, default=True, help="whether to prune the relation")
+parser.add_argument("--relation_prune_combination", type=parse_bool, default=True,
                     help="whether to combine the relation prune")
 parser.add_argument("--num_sents_for_reasoning", type=int, default=10)
-parser.add_argument("--topic_prune", type=bool, default=True)
+parser.add_argument("--topic_prune", type=parse_bool, default=True)
 parser.add_argument("--gpt_only", type=parse_bool, default=False)
-parser.add_argument("--self_consistency", type=bool, default=True)
+parser.add_argument("--self_consistency", type=parse_bool, default=True)
 parser.add_argument("--self_consistency_threshold", type=float, default=0.8)
 parser.add_argument("--clue_query", type=bool, default=True)
 def sliding_window_type(s):
@@ -64,6 +70,13 @@ parser.add_argument(
 
 parser.add_argument("--output", help="File for self-consistency data.")
 args = parser.parse_args()
+if not all(0 <= threshold <= 1 for threshold in (args.decision_stop_threshold, args.decision_topic_threshold)):
+    parser.error("Decision thresholds must lie between 0 and 1.")
+if args.decision_stages:
+    try:
+        args.decision_endpoint, args.decision_api_key = decision_connection(args.api_base, args.api_key)
+    except ValueError as error:
+        parser.error(str(error))
 wiki_client = None
 if not args.gpt_only:
     endpoint = args.qlever_endpoint
@@ -172,6 +185,8 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
 
 
     if args.depth == 0:
+        if 'rerank' in args.decision_stages:
+            Total_Related_Senteces = rerank(question, Total_Related_Senteces, 'text', 2 * args.num_sents_for_reasoning, args)
         references = ''
         if len(Total_Related_Senteces) > 0:
             references += "# References \n"
@@ -187,6 +202,10 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
             check_prompt = '### Question:' + question
             system_prompt = vanilla_prompt_reasoning_qa_2shot
         final_prompt = system_prompt + '\n' + check_prompt + '\n' + references + '\n'
+        if 'verdict' in args.decision_stages and 'fever' in args.dataset:
+            label = verdict(check_prompt + '\n' + references, args)
+            if label:
+                return '{' + label + '}', [], Total_Related_Senteces, [], 'verdict', ''
         answer = args.llm.complete(final_prompt, 0, 512, args.LLM_type)
         return answer, [], [], [], '', ''
 
@@ -204,7 +223,7 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
                     if args.relation_prune_combination:
                         retrieve_relations = relation_search(entity_id, topic_entity[entity_id], pre_relations[index],
                                                              pre_heads[index], question, args, wiki_client)
-                        all_entity_relations[topic_entity[entity_id]] = retrieve_relations
+                        all_entity_relations.setdefault(topic_entity[entity_id], []).extend(retrieve_relations)
                     else:
                         retrieve_relations_with_scores = relation_search_prune(entity_id, topic_entity[entity_id],
                                                                                pre_relations[index], pre_heads[index],
@@ -294,8 +313,11 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
             sents = [s['text'] for s in Total_Related_Senteces]
             scores = s2p_relevance_scores(sents, question, args, emb_model)
             Total_Related_Senteces = scores_rank(scores, sents)
+            if 'rerank' in args.decision_stages:
+                Total_Related_Senteces = rerank(question, Total_Related_Senteces, 'text', 2 * args.num_sents_for_reasoning, args)
             stop, answer, kg_prompt = reasoning(original_question, Indepth_total_candidates, Total_Related_Senteces,
-                                                cluster_chain_of_entities, args, clue)
+                                                cluster_chain_of_entities, args, clue,
+                                                final_hop=depth == args.depth or if_finish_list(list(entities_id))[0])
             if stop:
                 print("\n-----------------------Find answer. ToG stoped at depth %d." % depth)
                 end_mode = 'reasoning stop'

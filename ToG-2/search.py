@@ -208,6 +208,12 @@ def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Tota
     )
     if args.self_consistency:
         filename += '_slf{}'.format(args.self_consistency_threshold)
+    if getattr(args, 'decision_stages', None):
+        filename += '_decision_' + '-'.join(args.decision_stages) + '_' + model_filename_component(args.decision_model)
+        if 'stop' in args.decision_stages:
+            filename += f'_stop{args.decision_stop_threshold}'
+        if 'topic' in args.decision_stages:
+            filename += f'_topic{args.decision_topic_threshold}'
     filename += tp + rc + '.json'
     if args.gpt_only:
         filename = '{}_{}.json'.format(model_name,args.dataset)
