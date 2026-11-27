@@ -1,5 +1,7 @@
 See [OpenRouter and other OpenAI-compatible APIs](../README.md#openrouter-and-other-openai-compatible-apis) for model, URL, and API key configuration.
 
+Set `TOG_QLEVER_ENDPOINT` or pass `--qlever-endpoint` with your Wikidata QLever SPARQL URL. See the [endpoint setup](../README.md#get-started) for the local deployment and SSH forwarding examples.
+
 ## Upon successfully installing all the necessary configurations, you can proceed to execute ToG-2 directly by employing the following command:
 
 ```sh

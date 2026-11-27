@@ -1,220 +1,241 @@
-import itertools
-import xmlrpc.client
-import typing as tp
+import re
+from functools import lru_cache
+from urllib.parse import quote, urlsplit
+
 import requests
 from bs4 import BeautifulSoup
 
-def format_entity_name_for_wikipedia(entity_name):
-    return entity_name.replace(' ', '_')
+ENTITY_IRI = "http://www.wikidata.org/entity/"
+DIRECT_IRI = "http://www.wikidata.org/prop/direct/"
+HAS_PREDICATE = "http://qlever.cs.uni-freiburg.de/builtin-functions/has-predicate"
+WIKIPEDIA = "https://en.wikipedia.org/wiki/"
+QID = re.compile(r"Q[1-9][0-9]*")
+PID = re.compile(r"P[1-9][0-9]*")
+PREFIXES = f"""
+PREFIX wd: <{ENTITY_IRI}>
+PREFIX wdt: <{DIRECT_IRI}>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX schema: <http://schema.org/>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+"""
 
 
-class WikidataQueryClient:
-    def __init__(self, url: str):
-        self.url = url
-        self.server = xmlrpc.client.ServerProxy(url)
+class QLeverQueryError(RuntimeError):
+    pass
 
-    def label2qid(self, label: str) -> str:
-        return self.server.label2qid(label)
 
-    def label2pid(self, label: str) -> str:
-        return self.server.label2pid(label)
+def _id_from_iri(term, prefix, pattern):
+    value = term["value"]
+    if term["type"] == "uri" and value.startswith(prefix):
+        identifier = value[len(prefix):]
+        if pattern.fullmatch(identifier):
+            return identifier
+    return None
 
-    def pid2label(self, pid: str) -> str:
-        return self.server.pid2label(pid)
 
-    def qid2label(self, qid: str) -> str:
-        return self.server.qid2label(qid)
+class QLeverWikidataClient:
+    def __init__(self, endpoint):
+        if not endpoint or not endpoint.strip():
+            raise ValueError("Set --qlever-endpoint or TOG_QLEVER_ENDPOINT for graph mode.")
+        self.endpoint = endpoint.strip()
+        url = urlsplit(self.endpoint)
+        if (
+            url.scheme not in {"http", "https"} or not url.hostname or url.fragment
+            or any(char.isspace() for char in self.endpoint)
+        ):
+            raise ValueError("QLever endpoint must be a complete HTTP(S) SPARQL URL.")
+        url.port  # Validate the port number.
+        self.session = requests.Session()
+        self._property_labels = {}
 
-    def get_all_relations_of_an_entity(
-        self, entity_qid: str
-    ) -> tp.Dict[str, tp.List]:
-        return self.server.get_all_relations_of_an_entity(entity_qid)
-
-    def get_tail_entities_given_head_and_relation(
-        self, head_qid: str, relation_pid: str
-    ) -> tp.Dict[str, tp.List]:
-        return self.server.get_tail_entities_given_head_and_relation(
-            head_qid, relation_pid
-        )
-
-    def get_tail_values_given_head_and_relation(
-        self, head_qid: str, relation_pid: str
-    ) -> tp.List[str]:
-        return self.server.get_tail_values_given_head_and_relation(
-            head_qid, relation_pid
-        )
-
-    def get_external_id_given_head_and_relation(
-        self, head_qid: str, relation_pid: str
-    ) -> tp.List[str]:
-        return self.server.get_external_id_given_head_and_relation(
-            head_qid, relation_pid
-        )
-
-    def get_wikipedia_page(self, ent_dict, section: str = None) -> str:
+    def _select(self, operation, query, required):
         try:
-            if ent_dict.get('name') and ent_dict['name'] != "Not Found!":
-                entity_name = format_entity_name_for_wikipedia(ent_dict['name'])
-            elif ent_dict['id'] != 'None':
-                qid = ent_dict['id']
-                entity_name = self.server.get_wikipedia_link(qid)
-                entity_name = entity_name[0]
-            else:
-                return "Not Found!"
+            response = self.session.post(
+                self.endpoint,
+                data={"query": PREFIXES + query},
+                headers={"Accept": "application/sparql-results+json"},
+                timeout=30,
+            )
+            response.raise_for_status()
+        except requests.RequestException as error:
+            raise QLeverQueryError(f"QLever {operation} failed: {error}") from error
 
-            if entity_name == "Not Found!":
-                return "Not Found!"
-            else:
-                wikipedia_url = 'https://en.wikipedia.org/wiki/{}'.format(entity_name)
-                print('wikipedia_url  ' + wikipedia_url)
+        try:
+            rows = response.json()["results"]["bindings"]
+            if not isinstance(rows, list):
+                raise TypeError("bindings must be a list")
+            for row in rows:
+                if not isinstance(row, dict) or required not in row:
+                    raise TypeError(f"expected a binding for {required}")
+                for term in row.values():
+                    if not isinstance(term, dict) or not all(
+                        isinstance(term.get(key), str) for key in ("type", "value")
+                    ):
+                        raise TypeError("each RDF term must have a type and value")
+        except (ValueError, TypeError, KeyError) as error:
+            raise QLeverQueryError(
+                f"QLever {operation} returned invalid SPARQL JSON from {self.endpoint}."
+            ) from error
+        return rows
 
-                response = requests.get(wikipedia_url, headers={'Connection': 'close'}, timeout=180)
-                response.raise_for_status()  
+    def test_connection(self):
+        rows = self._select("connection check", "SELECT ?ok WHERE { BIND(1 AS ?ok) }", "ok")
+        if not rows or rows[0]["ok"]["value"] != "1":
+            raise QLeverQueryError(f"Unexpected QLever connection check result from {self.endpoint}.")
 
-                soup = BeautifulSoup(response.content, "html.parser")
-                content_div = soup.find("div", {"id": "bodyContent"})
+    def _labels(self, identifiers, *, properties=False):
+        identifiers = list(dict.fromkeys(identifiers))
+        pattern = PID if properties else QID
+        terms = " ".join(f"wd:{identifier}" for identifier in identifiers if pattern.fullmatch(identifier))
+        labels = {identifier: identifier for identifier in identifiers}
+        if not terms:
+            return labels
 
-                # Remove script and style elements
-                for script_or_style in content_div.find_all(["script", "style"]):
-                    script_or_style.decompose()
+        property_type = "OPTIONAL { ?item wikibase:propertyType ?kind . }" if properties else ""
+        selected = "?item ?label ?kind" if properties else "?item ?label"
+        rows = self._select("label lookup", f"""
+            SELECT {selected} WHERE {{
+                VALUES ?item {{ {terms} }}
+                OPTIONAL {{
+                    ?item rdfs:label ?label .
+                    FILTER(LANG(?label) IN ("en", "mul"))
+                }}
+                {property_type}
+            }}
+        """, "item")
+        english = set()
+        for row in rows:
+            identifier = _id_from_iri(row["item"], ENTITY_IRI, pattern)
+            if identifier not in labels:
+                continue
+            if row.get("kind", {}).get("value") == "http://wikiba.se/ontology#ExternalId":
+                # The old graph kept external identifiers outside of traversal.
+                del labels[identifier]
+                continue
+            label = row.get("label")
+            if label and label.get("xml:lang") == "en":
+                labels[identifier] = label["value"]
+                english.add(identifier)
+            elif label and label.get("xml:lang") == "mul" and identifier not in english:
+                labels[identifier] = label["value"]
+        return labels
 
-                if section:
-                    header = content_div.find(
-                        lambda tag: tag.name == "h2" and section in tag.get_text()
-                    )
-                    if header:
-                        content = ""
-                        for sibling in header.find_next_siblings():
-                            if sibling.name == "h2":
-                                break
-                            content += sibling.get_text()
-                        return content.strip()
-                    else:
-                        return f"Section '{section}' not found."
+    def entity_labels(self, qids):
+        return self._labels(qids)
 
-                summary_content = ""
-                for element in content_div.find_all(recursive=False):
-                    if element.name == "h2":
-                        break
-                    summary_content += element.get_text()
+    def _predicates(self, pattern):
+        rows = self._select("relation lookup", f"""
+            SELECT DISTINCT ?predicate WHERE {{
+                {pattern}
+                FILTER(STRSTARTS(STR(?predicate), "{DIRECT_IRI}"))
+            }}
+        """, "predicate")
+        pids = (_id_from_iri(row["predicate"], DIRECT_IRI, PID) for row in rows)
+        return sorted({pid for pid in pids if pid})
 
-                return summary_content.strip()
-        
-        except requests.exceptions.RequestException as e:
-            print(f"Error fetching Wikipedia page: {e}")
+    @lru_cache(maxsize=1024)
+    def relations(self, qid):
+        # The input entity is the head of outgoing edges and the tail of incoming edges.
+        if not QID.fullmatch(qid):
+            return {"head": [], "tail": []}
+        outgoing = self._predicates(f"wd:{qid} <{HAS_PREDICATE}> ?predicate .")
+        if not outgoing:
+            outgoing = self._predicates(f"wd:{qid} ?predicate ?value .")
+        incoming = self._predicates(f"""
+            ?source ?predicate wd:{qid} .
+            FILTER(STRSTARTS(STR(?source), "{ENTITY_IRI}Q"))
+        """)
+        missing = (set(outgoing) | set(incoming)) - self._property_labels.keys()
+        if missing:
+            labels = self._labels(sorted(missing), properties=True)
+            self._property_labels.update({pid: labels.get(pid) for pid in missing})
+        return {
+            direction: [
+                {"pid": pid, "label": self._property_labels[pid]}
+                for pid in pids if self._property_labels[pid] is not None
+            ]
+            for direction, pids in (("head", outgoing), ("tail", incoming))
+        }
+
+    def neighbors(self, qid, pids, outgoing):
+        if not QID.fullmatch(qid):
+            return [], []
+        predicates = " ".join(f"wdt:{pid}" for pid in pids if PID.fullmatch(pid))
+        if not predicates:
+            return [], []
+        pattern = f"wd:{qid} ?predicate ?neighbor" if outgoing else f"?neighbor ?predicate wd:{qid}"
+        rows = self._select("neighbor lookup", f"""
+            SELECT DISTINCT ?neighbor WHERE {{
+                VALUES ?predicate {{ {predicates} }}
+                {pattern} .
+            }}
+        """, "neighbor")
+        qids = set()
+        values = set()
+        for row in rows:
+            term = row["neighbor"]
+            identifier = _id_from_iri(term, ENTITY_IRI, QID)
+            if identifier:
+                qids.add(identifier)
+            elif outgoing and term["type"] in {"literal", "typed-literal"}:
+                if term.get("xml:lang") in {None, "en", "mul"}:
+                    values.add(term["value"])
+            elif outgoing and term["type"] == "uri":
+                if not term["value"].startswith("http://www.wikidata.org/.well-known/genid/"):
+                    values.add(term["value"])
+        return sorted(qids), sorted(values)
+
+    def wikipedia_sitelink(self, qid):
+        if not QID.fullmatch(qid):
+            return None
+        rows = self._select("Wikipedia sitelink lookup", f"""
+            SELECT ?article WHERE {{
+                ?article schema:about wd:{qid} .
+                FILTER(STRSTARTS(STR(?article), "{WIKIPEDIA}"))
+            }}
+            ORDER BY ?article
+            LIMIT 1
+        """, "article")
+        if rows:
+            article = rows[0]["article"]
+            if article["type"] == "uri" and article["value"].startswith(WIKIPEDIA):
+                return article["value"]
+        return None
+
+    def get_wikipedia_page(self, entity, section=None):
+        name, qid = entity.get("name"), entity.get("id", "")
+        if name and name not in {qid, "Not Found!", "N/A"}:
+            url = WIKIPEDIA + quote(name.replace(" ", "_"), safe="")
+        else:
+            url = self.wikipedia_sitelink(qid)
+        if not url:
             return "Not Found!"
 
-    def mid2qid(self, mid: str) -> str:
-        return self.server.mid2qid(mid)
+        try:
+            print("wikipedia_url  " + url)
+            response = requests.get(url, headers={"Connection": "close"}, timeout=180)
+            response.raise_for_status()
+        except requests.RequestException as error:
+            print(f"Error fetching Wikipedia page: {error}")
+            return "Not Found!"
 
+        soup = BeautifulSoup(response.content, "html.parser")
+        content_div = soup.find("div", {"id": "bodyContent"})
+        if content_div is None:
+            return "Not Found!"
+        for element in content_div.find_all(["script", "style"]):
+            element.decompose()
+        if section:
+            header = content_div.find(lambda tag: tag.name == "h2" and section in tag.get_text())
+            if header is None:
+                return f"Section '{section}' not found."
+            elements = header.find_next_siblings()
+        else:
+            elements = content_div.find_all(recursive=False)
 
-import time
-import typing as tp
-from concurrent.futures import ThreadPoolExecutor
-
-
-class MultiServerWikidataQueryClient:
-    def __init__(self, urls: tp.List[str]):
-        self.clients = [WikidataQueryClient(url) for url in urls]
-        self.executor = ThreadPoolExecutor(max_workers=len(urls))
-       
-
-    def test_connections(self):
-        def test_url(client):
-            try:
-               
-                client.server.system.listMethods()
-                return True
-            except Exception as e:
-                print(f"Failed to connect to {client.url}. Error: {str(e)}")
-                return False
-
-        start_time = time.perf_counter()
-        futures = [
-            self.executor.submit(test_url, client) for client in self.clients
-        ]
-        results = [f.result() for f in futures]
-        end_time = time.perf_counter()
-        print(f"Testing connections took {end_time - start_time} seconds")
-       
-        self.clients = [
-            client for client, result in zip(self.clients, results) if result
-        ]
-        if not self.clients:
-            raise Exception("Failed to connect to all URLs")
-
-   
-    
-    def query_all(self, method, *args):
-        # start_time = time.perf_counter()
-        futures = [
-            self.executor.submit(getattr(client, method), *args) for client in self.clients
-        ]
-      
-        is_dict_return = method in [
-            "get_all_relations_of_an_entity",
-            "get_tail_entities_given_head_and_relation",
-        ]
-        results = [f.result() for f in futures]
-        # end_time = time.perf_counter()
-      
-
-        # start_time = time.perf_counter()
-        real_results = (
-            set() if not is_dict_return else {"head": [], "tail": []}
-        )
-        for res in results:
-            if isinstance(res, str) and res == "Not Found!":
-                continue
-            elif isinstance(res, tp.List):
-                if len(res) == 0:
-                    continue
-                if isinstance(res[0], tp.List):
-                    res_flattened = itertools.chain(*res)
-                    real_results.update(res_flattened)
-                    continue
-                real_results.update(res)
-            elif is_dict_return:
-                real_results["head"].extend(res["head"])
-                real_results["tail"].extend(res["tail"])
-            else:
-                real_results.add(res)
-        # end_time = time.perf_counter()
-
-        return real_results if len(real_results) > 0 else "Not Found!"
-
-
-if __name__ == "__main__":
-    
-
-    with open("server_urls.txt", "r") as f:
-        server_addrs = f.readlines()
-        server_addrs = [addr.strip() for addr in server_addrs]
-    print(f"Server addresses: {server_addrs}")
-
-
-
-    wiki_client = MultiServerWikidataQueryClient(server_addrs)
-
-    entity_candidates_id=['Q47887']
-    entity_candidates_id=['Q142']
-
-    # method 1
-    # related_passage = wiki_client.clients[0].get_wikipedia_page(entity_candidates_id[0])
-    # print('related_passage')
-    # print(related_passage)
-    # print(type(related_passage)) # str
-
-    # method 2
-        
-    related_passage = wiki_client.query_all(
-        "get_wikipedia_page", entity_candidates_id[0]
-    )
-    #print(related_passage)
-    print(type(related_passage)) # set
-    print(len(related_passage))
-    related_passage = "".join(related_passage)
-    
-
-
-
+        content = []
+        for element in elements:
+            if element.name == "h2":
+                break
+            content.append(element.get_text())
+        return "".join(content).strip()

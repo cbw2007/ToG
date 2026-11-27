@@ -147,7 +147,7 @@ def relation_prune_all(all_entity_relations, question, args):
 
 def relation_search_prune(entity_id, entity_name, pre_relations, pre_head, question, args, wiki_client):
     pre_relations = [pre_relations]
-    relations = wiki_client.query_all("get_all_relations_of_an_entity", entity_id)
+    relations = wiki_client.relations(entity_id)
     head_relations = [rel['label'] for rel in relations['head']]
     tail_relations = [rel['label'] for rel in relations['tail']]
     if args.remove_unnecessary_rel:
@@ -275,7 +275,7 @@ def relation_search_prune_fin(entity_name, question, pre_triples, args):
 
 
 def relation_search(entity_id, entity_name, pre_relations, pre_head, question, args, wiki_client):
-    relations = wiki_client.query_all("get_all_relations_of_an_entity", entity_id)
+    relations = wiki_client.relations(entity_id)
     head_relations = [rel['label'].lower() for rel in relations['head']]
     tail_relations = [rel['label'].lower() for rel in relations['tail']]
     if args.remove_unnecessary_rel:
@@ -318,34 +318,21 @@ def all_zero(topn_scores):
 
 
 def entity_search(entity_id, relation, wiki_client, head):
-    rid = wiki_client.query_all("label2pid", relation)
-    if not rid or rid == "Not Found!":
-        return []
+    direction = "head" if head else "tail"
+    label = transform_relation(relation).casefold()
+    pids = [
+        item["pid"] for item in wiki_client.relations(entity_id)[direction]
+        if transform_relation(item["label"]).casefold() == label
+    ]
+    qids, values = wiki_client.neighbors(entity_id, pids, outgoing=head)
+    if qids:
+        if len(qids) >= 50:
+            qids = random.sample(qids, 50)
+        return [{"name": name, "id": qid} for qid, name in wiki_client.entity_labels(qids).items()]
 
-    rid_str = rid.pop()
-
-    entities = wiki_client.query_all("get_tail_entities_given_head_and_relation", entity_id, rid_str)
-
-    if head:
-        entities_set = entities['tail']
-    else:
-        entities_set = entities['head']
-
-    if not entities_set:
-        values = wiki_client.query_all("get_tail_values_given_head_and_relation", entity_id, rid_str)
-        candidate_list = [{'name': name, 'id': '[FINISH_ID]'} for name in list(values)]
-    else:
-        candidate_list = []
-        for item in entities_set:
-            if item['label'] != "N/A":
-                find_entity_name = item['label']
-                find_entity_id = item['qid']
-                candidate_list.append({'name': find_entity_name, 'id': find_entity_id})
-
-    if len(candidate_list) >= 50:
-        candidate_list = random.sample(candidate_list, 50)
-
-    return candidate_list
+    if len(values) >= 50:
+        values = random.sample(values, 50)
+    return [{"name": value, "id": "[FINISH_ID]"} for value in values]
 
 
 def entity_search_fin(entity_id, relation, db_client, except_entities):
@@ -753,10 +740,7 @@ docs_folder='docs_pages/'
 
 def get_wikipedia_page(wiki_client,entity_dict):
 
-    related_passage = wiki_client.query_all(
-        "get_wikipedia_page", entity_dict
-    )
-    related_passage = "".join(related_passage)
+    related_passage = wiki_client.get_wikipedia_page(entity_dict)
 
     filename=os.path.join(docs_folder,'{}.txt'.format(entity_dict['name']))
     try:

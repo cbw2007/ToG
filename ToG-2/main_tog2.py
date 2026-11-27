@@ -2,6 +2,15 @@ import argparse
 import os
 
 from llm import LLMClient
+from client import QLeverQueryError, QLeverWikidataClient
+
+
+def parse_bool(value):
+    normalized = value.lower()
+    if normalized not in {"true", "false"}:
+        raise argparse.ArgumentTypeError("expected True or False")
+    return normalized == "true"
+
 
 parser = argparse.ArgumentParser()
 
@@ -26,15 +35,15 @@ parser.add_argument("--LLM_type", default="gpt-3.5-turbo", help="Main chat model
 parser.add_argument("--LLM_type_rp", help="Relation pruning model ID. Defaults to the main model.")
 parser.add_argument("--api-base", help="Chat API base URL, including its version path. Overrides TOG_API_BASE.")
 parser.add_argument("--api-key", "--opeani_api_keys", dest="api_key", help="Overrides the API key environment variables.")
-parser.add_argument("--addr_list", type=str,
-                    default="server_urls.txt", help="The address of the Wikidata service.")
+parser.add_argument("--qlever-endpoint",
+                    help="Wikidata QLever SPARQL URL. Overrides TOG_QLEVER_ENDPOINT.")
 parser.add_argument("--embedding_model_name", type=str, default="bge-bi")
 parser.add_argument("--relation_prune", type=bool, default=True, help="whether to prune the relation")
 parser.add_argument("--relation_prune_combination", type=bool, default=True,
                     help="whether to combine the relation prune")
 parser.add_argument("--num_sents_for_reasoning", type=int, default=10)
 parser.add_argument("--topic_prune", type=bool, default=True)
-parser.add_argument("--gpt_only", type=bool, default=False)
+parser.add_argument("--gpt_only", type=parse_bool, default=False)
 parser.add_argument("--self_consistency", type=bool, default=True)
 parser.add_argument("--self_consistency_threshold", type=float, default=0.8)
 parser.add_argument("--clue_query", type=bool, default=True)
@@ -55,6 +64,17 @@ parser.add_argument(
 
 parser.add_argument("--output", help="File for self-consistency data.")
 args = parser.parse_args()
+wiki_client = None
+if not args.gpt_only:
+    endpoint = args.qlever_endpoint
+    if endpoint is None:
+        endpoint = os.getenv("TOG_QLEVER_ENDPOINT")
+    try:
+        wiki_client = QLeverWikidataClient(endpoint)
+        wiki_client.test_connection()
+    except (ValueError, QLeverQueryError) as error:
+        parser.error(str(error))
+
 if args.output is None:
     args.output = f"{args.dataset}_self_consistency"
 if args.LLM_type_rp is None:
@@ -64,7 +84,6 @@ try:
 except ValueError as error:
     parser.error(str(error))
 
-from client import *
 from utils import *
 from search import *
 import urllib3
@@ -104,15 +123,6 @@ print("Start Running ToG on %s dataset." % args.dataset)
 print('Dataset length: ' + str(len(datas)))
 
 print('Test samples length: ' + str(samples_length))
-
-# wiki_client
-with open(args.addr_list, "r") as f:
-    server_addrs = f.readlines()
-    server_addrs = [addr.strip() for addr in server_addrs]
-wiki_client = MultiServerWikidataQueryClient(server_addrs)
-wiki_client.test_connections()
-
-
 
 def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
     clue = ''
@@ -304,9 +314,7 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
                     print(remark)
                     return answer, search_entity_list, Total_Related_Senteces, [], end_mode, remark
                 else:
-                    topic_entity = {qid: topic for qid, topic in zip(entities_id,
-                                                                     [wiki_client.query_all("qid2label", entity).pop()
-                                                                      for entity in entities_id])}
+                    topic_entity = wiki_client.entity_labels(entities_id)
                     continue
         else:
             remark = 'Last situation topic entity rank list in empty in depth {}, generate_only_with llm.'.format(depth)

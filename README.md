@@ -6,11 +6,10 @@ https://arxiv.org/abs/2407.10805
 - `requirements.txt`: Pip environment file.
 - `data/`: Evaluation datasets.
 - `eval/`: Evaluation script. See `eval/README.md` for details.
-- `Wikidata/`: Wikidata environment setting. See `Wikidata/README.md` for details.
+- `Wikidata/`: Legacy Wikidata XML-RPC deployment tools for reproducing older experiments.
 - `ToG-2/`: Source codes.
-  - `client.py`: Pre-defined Wikidata APIs, copy from `Wikidata/`.
-  - `server_urls.txt`: Wikidata server urls, copy from `Wikidata/`.
-  - `main_tog2.py`: Same as above but using Wikidata as KG source. See `README.md` for details.
+  - `client.py`: QLever SPARQL client for Wikidata and Wikipedia sitelinks.
+  - `main_tog2.py`: ToG-2 entry point.
   - `prompt_list.py`: The prompts lib.
   - `wiki_func.py`: The functions including wiki-related functions.
   - `utils.py`: The functions used in `main_tog2.py`.
@@ -18,7 +17,13 @@ https://arxiv.org/abs/2407.10805
   - `ner.py`: The tools for ner using Azure API.
 
 ## Get started
-Before running ToG-2, please ensure that you have successfully installed **Wikidata** on your local machine and correctly save your Wikidata server urls in `ToG-2/server_urls.txt`. The comprehensive installation instructions and necessary configuration details can be found in the `README.md` file located within the respective folder.
+ToG-2 graph queries use a QLever SPARQL endpoint with Wikidata RDF. The Wikidata Truthy index supports traversal through `wdt:` direct claims, with English (`@en`) and multilingual (`@mul`) labels and English Wikipedia sitelinks. Set the endpoint explicitly before running ToG-2 in graph mode.
+
+```powershell
+$env:TOG_QLEVER_ENDPOINT = 'http://localhost:7019/'
+```
+
+`--qlever-endpoint URL` overrides the environment variable. For a deployment listening on a remote host's loopback, run `ssh -N -L 7019:localhost:7019 user@remote-host` in a separate terminal, then use the same local URL. Supply the SPARQL API URL. Running with `--gpt_only True` skips the graph connection.
 
 The required libraries can be found in `requirements.txt`.
 
