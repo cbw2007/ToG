@@ -1,5 +1,6 @@
 import argparse
 import os
+import time
 
 from llm import LLMClient
 from decisions import decision_connection, parse_stages, rerank, verdict
@@ -383,9 +384,11 @@ for i in range(start, length):
     else:
         ground_truth = ''
 
+    question_started = time.monotonic()
     answer, search_entity_list, Total_Related_Senteces, cluster_chain_of_entities, end_mode, remark = main_wiki_new(
         query, topic_entity, ground_truth, data_point)
+    question_elapsed = time.monotonic() - question_started
 
     save_2_jsonl_simplier(query, ground_truth, answer, search_entity_list, Total_Related_Senteces,
-                          cluster_chain_of_entities, args.dataset, end_mode, remark, args)
+                          cluster_chain_of_entities, args.dataset, end_mode, remark, args, question_elapsed)
 

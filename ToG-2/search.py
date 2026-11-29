@@ -186,12 +186,13 @@ def model_filename_component(model):
     return f"{label}-{digest}"
 
 
-def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Total_Related_Senteces, cluster_chain_of_entities, dataset,end_mode,remark,args):
+def save_2_jsonl_simplier(question,ground_truth, answer, search_entity_list,Total_Related_Senteces, cluster_chain_of_entities, dataset,end_mode,remark,args,time_cost=None):
     data_dict = {"question": question,
                  'ground_truth': ground_truth,
                  'answer':answer,
                  "end_mode":end_mode,
                  "remark":remark,
+                 "time_cost": round(time_cost, 2) if time_cost is not None else None,
                  }
 
     tp = '_TP' if args.topic_prune else ''
