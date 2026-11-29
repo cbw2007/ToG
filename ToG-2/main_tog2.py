@@ -19,6 +19,9 @@ parser.add_argument("--decision_stages", type=parse_stages, default=(),
 parser.add_argument("--decision_stop_threshold", type=float, default=0.8)
 parser.add_argument("--decision_topic_threshold", type=float, default=0.5)
 parser.add_argument("--decision_model", default="typesafe/jev-1.14")
+parser.add_argument("--decision-api-base",
+                    help="Base URL for Decisions API requests (a trailing /v1 becomes /alpha/decisions). "
+                         "Defaults to TOG_DECISIONS_API_BASE, then --api-base.")
 
 parser.add_argument("--dataset", type=str,
                     default="hotpot_e", help="choose the dataset.")
@@ -74,7 +77,8 @@ if not all(0 <= threshold <= 1 for threshold in (args.decision_stop_threshold, a
     parser.error("Decision thresholds must lie between 0 and 1.")
 if args.decision_stages:
     try:
-        args.decision_endpoint, args.decision_api_key = decision_connection(args.api_base, args.api_key)
+        decision_base = args.decision_api_base or os.getenv("TOG_DECISIONS_API_BASE") or args.api_base
+        args.decision_endpoint, args.decision_api_key = decision_connection(decision_base, args.api_key)
     except ValueError as error:
         parser.error(str(error))
 wiki_client = None

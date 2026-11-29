@@ -48,7 +48,7 @@ def decide(stage, state, questions, args):
                 args.decision_endpoint,
                 headers={'Authorization': 'Bearer ' + args.decision_api_key},
                 json={'model': args.decision_model, 'state': state, 'questions': batch},
-                timeout=45,
+                timeout=float(os.getenv('TOG_DECISION_TIMEOUT', '45')),
             )
             response.raise_for_status()
             payload = response.json()
