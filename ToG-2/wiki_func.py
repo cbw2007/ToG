@@ -775,11 +775,22 @@ docs_folder='docs_pages/'
 
 def get_wikipedia_page(wiki_client,entity_dict):
 
-    related_passage = wiki_client.get_wikipedia_page(entity_dict)
-
     filename=os.path.join(docs_folder,'{}.txt'.format(entity_dict['name']))
     try:
-        if not os.path.exists(filename):
+        if os.path.exists(filename):
+            with open(filename, 'r') as f:
+                cached = f.read()
+            if cached:
+                return cached
+    except:
+        pass
+
+    related_passage = wiki_client.get_wikipedia_page(entity_dict)
+
+    try:
+        # Do not cache misses: a transient failure (e.g. HTTP 429) must not become
+        # a permanent "missing page" for later questions and other groups.
+        if str(related_passage) != 'Not Found!' and not os.path.exists(filename):
             with open(filename, 'w') as f:
                 f.write(str(related_passage))
     except:

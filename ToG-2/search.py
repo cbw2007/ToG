@@ -77,6 +77,8 @@ def split_paragraphs(text):
                 current_paragraph = ''
         else:
             current_paragraph += line + '\n'
+    if current_paragraph != '':
+        paragraphs.append(current_paragraph)
 
     paragraphs_final=[]
     for p in paragraphs:
@@ -87,11 +89,10 @@ def split_paragraphs(text):
     filtered_paragraphs=[]
     for p in paragraphs_final:
         if not p.strip().startswith('^') :
-            if len(p.strip().split('\n')) > 1:
-                if len(p)>=50 :
-                    rows = p.split('\n')
-                    if len(p)/len(rows) >= 50:
-                        filtered_paragraphs.append(p)
+            if len(p)>=50 :
+                rows = p.split('\n')
+                if len(p)/len(rows) >= 50:
+                    filtered_paragraphs.append(p)
     return filtered_paragraphs
 
 def split_sentences_1(text):

@@ -179,6 +179,7 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
 
 
     print('---------------collecting topic_entity docs---------------')
+    wiki_client.prefetch([{'name': topic_entity[e], 'id': e} for e in topic_entity if e != "[FINISH_ID]"])
     for entity_id in topic_entity:
         if entity_id != "[FINISH_ID]":
             entity_name = topic_entity[entity_id]
@@ -280,6 +281,7 @@ def main_wiki_new(original_question, topic_entity, ground_truth, data_point):
 
             entity_candidates = [candidate for candidate in entity_candidates if len(candidate['name']) > 2]
             print('\n---------------Collecting entity_candidates docs---------------')
+            wiki_client.prefetch([candidate for candidate in entity_candidates if candidate['id'] != '[FINISH_ID]'])
             for candidate in entity_candidates:
                 if candidate['id'] != '[FINISH_ID]':
                     related_passage = get_wikipedia_page(wiki_client, candidate)
