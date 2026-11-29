@@ -48,11 +48,15 @@ def decide(stage, state, questions, args):
     for start in range(0, len(items), 16):
         batch = dict(items[start:start + 16])
         started = time.monotonic()
+        request = {'model': args.decision_model, 'state': state, 'questions': batch}
+        trace = getattr(args, 'trace', None)
+        payload = None
+        response = None
         try:
             response = requests.post(
                 args.decision_endpoint,
                 headers={'Authorization': 'Bearer ' + args.decision_api_key},
-                json={'model': args.decision_model, 'state': state, 'questions': batch},
+                json=request,
                 timeout=float(os.getenv('TOG_DECISION_TIMEOUT', '45')),
             )
             response.raise_for_status()
@@ -75,8 +79,14 @@ def decide(stage, state, questions, args):
                               'values': {key: values[key] for key in batch}, 'usage': payload.get('usage'),
                               'elapsed_s': time.monotonic() - started}))
         except (requests.RequestException, ValueError, TypeError, KeyError) as error:
+            if trace:
+                trace.record("decision", started, request, stage=stage, response=payload,
+                             http_status=response.status_code if response is not None else None,
+                             error=type(error).__name__, fallback=True)
             print(f'{stage} decision fallback ({len(items)} questions): {error}')
             return None
+        if trace:
+            trace.record("decision", started, request, stage=stage, response=payload, fallback=False)
     return values
 
 

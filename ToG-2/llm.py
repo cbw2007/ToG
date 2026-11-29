@@ -14,7 +14,8 @@ FINANCE_SYSTEM_PROMPT = "你是一个专业的中文金融助手，被设计用�
 
 
 class LLMClient:
-    def __init__(self, models, api_base=None, api_key=None):
+    def __init__(self, models, api_base=None, api_key=None, *, trace=None):
+        self.trace = trace
         configured_base = api_base or os.getenv("TOG_API_BASE")
         self.use_legacy_local = not configured_base
         self.local_client = None
@@ -59,6 +60,7 @@ class LLMClient:
         budget = max_tokens
         for attempt in (1, 2, 3, 4):
             started = time.monotonic()
+            params = {"model": model}
             try:
                 if local and self.local_client is None:
                     client = OpenAI(api_key="EMPTY", base_url=LOCAL_BASE_URL)
@@ -86,6 +88,9 @@ class LLMClient:
                 response = client.chat.completions.create(**params)
             except APIError as error:
                 status = getattr(error, "status_code", None)
+                if self.trace:
+                    self.trace.record("chat", started, params, attempt=attempt,
+                                      error=type(error).__name__, http_status=status)
                 if status in (401, 403):
                     raise RuntimeError(f"LLM authentication or authorization failed (HTTP {status}).") from None
                 detail = f"HTTP {status}" if status is not None else type(error).__name__
@@ -94,6 +99,9 @@ class LLMClient:
             choices = getattr(response, "choices", None) or []
             contents = [choice.message.content for choice in choices]
             valid = len(contents) == n and all(isinstance(text, str) and text.strip() for text in contents)
+            if self.trace:
+                self.trace.record("chat", started, params, attempt=attempt, valid=valid,
+                                  response=response.model_dump(mode="json"))
             self._log_usage(model, prompt, response, started, attempt, budget)
             if valid:
                 return contents

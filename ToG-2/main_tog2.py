@@ -3,6 +3,7 @@ import os
 import time
 
 from llm import LLMClient
+from model_trace import ModelTrace
 from decisions import decision_connection, parse_stages, question_with_paths, rerank, verdict
 from client import QLeverQueryError, QLeverWikidataClient
 
@@ -73,6 +74,8 @@ parser.add_argument(
 )
 
 parser.add_argument("--output", help="File for self-consistency data.")
+parser.add_argument("--verbose", metavar="LOG_DIR",
+                    help="Save model call JSON files in a new run folder under LOG_DIR.")
 args = parser.parse_args()
 if not all(0 <= threshold <= 1 for threshold in (args.decision_stop_threshold, args.decision_topic_threshold)):
     parser.error("Decision thresholds must lie between 0 and 1.")
@@ -98,7 +101,10 @@ if args.output is None:
 if args.LLM_type_rp is None:
     args.LLM_type_rp = args.LLM_type
 try:
-    args.llm = LLMClient((args.LLM_type, args.LLM_type_rp), args.api_base, args.api_key)
+    args.trace = ModelTrace(args.verbose) if args.verbose is not None else None
+    if args.trace:
+        print(f"Model call logs: {args.trace.directory}", flush=True)
+    args.llm = LLMClient((args.LLM_type, args.LLM_type_rp), args.api_base, args.api_key, trace=args.trace)
 except ValueError as error:
     parser.error(str(error))
 
