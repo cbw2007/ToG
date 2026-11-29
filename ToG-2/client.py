@@ -251,12 +251,19 @@ class QLeverWikidataClient:
         if not predicates:
             return [], []
         pattern = f"wd:{qid} ?predicate ?neighbor" if outgoing else f"?neighbor ?predicate wd:{qid}"
-        rows = self._select("neighbor lookup", f"""
-            SELECT DISTINCT ?neighbor WHERE {{
-                VALUES ?predicate {{ {predicates} }}
-                {pattern} .
-            }}
-        """, "neighbor")
+        try:
+            rows = self._select("neighbor lookup", f"""
+                SELECT DISTINCT ?neighbor WHERE {{
+                    VALUES ?predicate {{ {predicates} }}
+                    {pattern} .
+                }}
+                LIMIT 2000
+            """, "neighbor")
+        except QLeverQueryError as error:
+            # Service-level failure (timeout, malformed body, pathological fan-out):
+            # treat as no candidates, like an empty result.
+            print(f"QLever neighbor lookup failed, continuing with no candidates: {error}")
+            return [], []
         qids = set()
         values = set()
         for row in rows:
