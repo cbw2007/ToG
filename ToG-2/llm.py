@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from urllib.parse import urlsplit
 
 from openai import APIError, OpenAI
@@ -55,43 +56,76 @@ class LLMClient:
 
     def _request(self, prompt, temperature, max_tokens, model, system_prompt, n=1, json_mode=False):
         local = self.is_local(model)
-        try:
-            if local and self.local_client is None:
-                client = OpenAI(api_key="EMPTY", base_url=LOCAL_BASE_URL)
-                models = client.models.list().data
-                if not models:
-                    raise RuntimeError("The local LLM server returned no models.")
-                self.local_client = client
-                self.local_model = models[0].id
+        budget = max_tokens
+        for attempt in (1, 2, 3, 4):
+            started = time.monotonic()
+            try:
+                if local and self.local_client is None:
+                    client = OpenAI(api_key="EMPTY", base_url=LOCAL_BASE_URL)
+                    models = client.models.list().data
+                    if not models:
+                        raise RuntimeError("The local LLM server returned no models.")
+                    self.local_client = client
+                    self.local_model = models[0].id
 
-            client = self.local_client if local else self.remote_client
-            params = {
-                "model": self.local_model if local else model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": temperature,
-            }
-            if max_tokens is not None:
-                params["max_tokens"] = max_tokens
-            if json_mode and self.native_openai and not local:
-                params["response_format"] = {"type": "json_object"}
-            if n > 1:
-                params["n"] = n
-            response = client.chat.completions.create(**params)
-        except APIError as error:
-            status = getattr(error, "status_code", None)
-            if status in (401, 403):
-                raise RuntimeError(f"LLM authentication or authorization failed (HTTP {status}).") from None
-            detail = f"HTTP {status}" if status is not None else type(error).__name__
-            raise RuntimeError(f"LLM request failed ({detail}).") from None
+                client = self.local_client if local else self.remote_client
+                params = {
+                    "model": self.local_model if local else model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": temperature,
+                }
+                if budget is not None:
+                    params["max_tokens"] = budget
+                if json_mode and self.native_openai and not local:
+                    params["response_format"] = {"type": "json_object"}
+                if n > 1:
+                    params["n"] = n
+                response = client.chat.completions.create(**params)
+            except APIError as error:
+                status = getattr(error, "status_code", None)
+                if status in (401, 403):
+                    raise RuntimeError(f"LLM authentication or authorization failed (HTTP {status}).") from None
+                detail = f"HTTP {status}" if status is not None else type(error).__name__
+                raise RuntimeError(f"LLM request failed ({detail}).") from None
 
-        choices = getattr(response, "choices", None) or []
-        contents = [choice.message.content for choice in choices]
-        if len(contents) != n or any(not isinstance(text, str) or not text.strip() for text in contents):
+            choices = getattr(response, "choices", None) or []
+            contents = [choice.message.content for choice in choices]
+            valid = len(contents) == n and all(isinstance(text, str) and text.strip() for text in contents)
+            self._log_usage(model, prompt, response, started, attempt, budget)
+            if valid:
+                return contents
+            if attempt < 4 and budget is not None:
+                # Thinking models can spend the whole budget on reasoning and
+                # return an empty body; retry with a progressively larger budget.
+                budget = min(budget * 4, 4096)
+                time.sleep(2 * attempt)
+                continue
             raise RuntimeError(f"LLM response did not contain {n} text completion(s).")
-        return contents
+
+    def _log_usage(self, model, prompt, response, started, attempt, budget):
+        path = os.getenv("TOG_USAGE_LOG")
+        if not path:
+            return
+        usage = getattr(response, "usage", None)
+        record = {
+            "ts": round(time.time(), 3),
+            "model": model,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
+            "attempt": attempt,
+            "max_tokens": budget,
+            "prompt_chars": len(prompt),
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+            "cost": getattr(usage, "cost", None),
+        }
+        try:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def complete(self, prompt, temperature, max_tokens, model, *, system_prompt=DEFAULT_SYSTEM_PROMPT):
         return self._request(prompt, temperature, max_tokens, model, system_prompt)[0]
