@@ -3,7 +3,11 @@ import re
 import os
 from prompt_list import *
 from rank_bm25 import BM25Okapi
-from sentence_transformers import util
+try:
+    from sentence_transformers import util
+except ImportError:
+    # Only retrieve_top_docs (unused in the bm25 path) needs this.
+    util = None
 
 def retrieve_top_docs(query, docs, model, width=3):
     query_emb = model.encode(query)
