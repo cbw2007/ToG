@@ -8,6 +8,11 @@ import requests
 STAGES = ('relation', 'topic', 'stop', 'verdict', 'rerank')
 
 
+def question_with_paths(question, hops):
+    """Each inner list holds the selected traversal edges for one completed hop."""
+    return question + '\n### Traversed paths:\n' + json.dumps(hops, ensure_ascii=False)
+
+
 def decision_connection(api_base, api_key):
     configured = api_base or os.getenv('TOG_API_BASE')
     base = (configured or 'https://openrouter.ai/api/v1').strip().rstrip('/')

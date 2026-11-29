@@ -2,6 +2,7 @@ import json
 import random
 import heapq
 import math
+from collections import Counter
 from decisions import decide, rank_relations, rerank, verdict
 from utils import *
 from search import *
@@ -69,7 +70,7 @@ def clean_relation_all_e(results, all_entity_relations):
                 continue
 
             temp["entity_id"] = relation[0]["entity_id"]
-            temp["entity_name"] = entity_name
+            temp["entity_name"] = relation[0]["entity_name"]
             temp['head'] = relation[0]["head"]
             entities_info.append(temp)
 
@@ -89,9 +90,9 @@ def clean_relation_all_e(results, all_entity_relations):
 
 def construct_all_relation_prune_prompt(question, all_entity_relations, args):
     temp_prompt = extract_all_relation_prompt_wiki % (args.width, args.width, args.width) + question
-    for i, entity_relations in enumerate(all_entity_relations.values(), start=1):
+    for i, (entity_label, entity_relations) in enumerate(all_entity_relations.items(), start=1):
         if len(entity_relations) > 0:
-            temp_prompt += ('\nEntity %s: ' % i + entity_relations[0]['entity_name'] + '\nAvailable Relations:\n' +
+            temp_prompt += ('\nEntity %s: ' % i + entity_label + '\nAvailable Relations:\n' +
                             '\n'.join([f"{i}. {item['relation']}" for i, item in enumerate(entity_relations, start=1)]))
     return temp_prompt + '\nAnswer:'
 
@@ -143,6 +144,14 @@ def relation_prune_all(all_entity_relations, question, args):
         selected = rank_relations(question, candidates, args)
         if selected is not None:
             return selected
+    groups = [edges for edges in all_entity_relations.values() if edges]
+    counts = Counter(edges[0]['entity_name'] for edges in groups)
+    all_entity_relations = {}
+    for edges in groups:
+        label = edges[0]['entity_name']
+        if counts[label] > 1:
+            label += f" ({edges[0]['entity_id']})"
+        all_entity_relations[label] = edges
     prompt = construct_all_relation_prune_prompt(question, all_entity_relations, args)
     result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp)
     flag, retrieve_relations_with_scores = clean_relation_all_e(result, all_entity_relations)
@@ -176,7 +185,7 @@ def relation_search_prune(entity_id, entity_name, pre_relations, pre_head, quest
     total_relations = list(head_relations|tail_relations)
     total_relations.sort()
 
-    prompt = construct_relation_prune_prompt(question, entity_name, total_relations, args)
+    prompt = construct_relation_prune_prompt(question, f"{entity_name} ({entity_id})", total_relations, args)
     result = args.llm.complete(prompt, args.temperature_exploration, args.max_length, args.LLM_type_rp)
     flag, retrieve_relations_with_scores = clean_relations(result, entity_id, head_relations,args)
     if flag:
@@ -460,6 +469,7 @@ def update_history_find_entity(entity_candidates_find,relation, total_candidates
         candidate['topic_entities'] = relation['entity_name']
         if 'head' in relation:
             candidate['head'] = relation['head']
+            candidate['topic_entity_id'] = relation['entity_id']
         candidate['id'] = entity_candidate['id']
         candidate['name'] = entity_candidate['name']
         candidate['related_paragraphs'] = entity_candidate['related_paragraphs']
@@ -553,7 +563,7 @@ def para_rank_topk_fin(question, Indepth_total_candidates, args, emb_model,k = 1
 
 
 
-def para_rank_topk(question, Indepth_total_candidates, args, emb_model,k = 10):
+def para_rank_topk(question, Indepth_total_candidates, args, emb_model, k=10, *, model_state):
 
     paras = []
     for candidate in Indepth_total_candidates:
@@ -563,62 +573,43 @@ def para_rank_topk(question, Indepth_total_candidates, args, emb_model,k = 10):
     cnt = 0
     for candidate in Indepth_total_candidates:
         for paragraph in candidate['related_paragraphs']:
-            heapq.heappush(top_paragraphs_heap, (scores[cnt], paragraph, candidate['name'], candidate['id'], candidate['relation'], candidate['topic_entities'], candidate['head']))
+            heapq.heappush(top_paragraphs_heap, (scores[cnt], paragraph, candidate['name'], candidate['id'], candidate['relation'], candidate['topic_entities'], candidate['head'], candidate['topic_entity_id']))
             cnt += 1
             if len(top_paragraphs_heap) > k:
                 heapq.heappop(top_paragraphs_heap)
     top_k_paragraphs = []
     while top_paragraphs_heap:
-        score, text, e_name, e_id, rel, topic_e, h, = heapq.heappop(top_paragraphs_heap)
-        top_k_paragraphs.append({'entity_name': e_name, 'paragraph': text, 'score': score, 'entity_id': e_id, 'relation': rel, 'topic_entitie': topic_e, 'head': h})
+        score, text, e_name, e_id, rel, topic_e, h, source_id = heapq.heappop(top_paragraphs_heap)
+        top_k_paragraphs.append({'entity_name': e_name, 'paragraph': text, 'score': score, 'entity_id': e_id, 'relation': rel, 'topic_entitie': topic_e, 'head': h, 'topic_entity_id': source_id})
 
     top_k_paragraphs.reverse()
     if 'rerank' in getattr(args, 'decision_stages', ()):
-        top_k_paragraphs = rerank(question, top_k_paragraphs, 'paragraph', k, args)
+        top_k_paragraphs = rerank(model_state, top_k_paragraphs, 'paragraph', k, args)
     entities_with_score = {}
     alpha = 0.8
     for rank, paragraph in enumerate(top_k_paragraphs, start=1):
 
         score = float(paragraph['score'])
         weight = math.exp(-alpha * rank)
-        name_idx = paragraph['entity_name']
-        if name_idx in entities_with_score:
-            entities_with_score[name_idx] += score * weight
-        else:
-            entities_with_score[name_idx] = score * weight
+        key = (paragraph['entity_id'], paragraph['entity_name'])
+        entities_with_score[key] = entities_with_score.get(key, 0) + score * weight
 
-    sorted_entities = sorted(entities_with_score.items(), key=lambda x: x[1], reverse=True)
+    sorted_entities = sorted(entities_with_score.items(), key=lambda item: -item[1])
     sorted_entity_list = []
-
-    for i in range(min(args.width, len(sorted_entities))):
-        ename = sorted_entities[i][0]
-        score = sorted_entities[i][1]
-        flg = 0
-        sents = []
-        for j, paragraph in enumerate(top_k_paragraphs):
-            if ename == paragraph['entity_name']:
-                if flg == 0:
-                    eid = paragraph['entity_id']
-                    tpc_e = paragraph['topic_entitie']
-                    rel = paragraph['relation']
-                    h = paragraph['head']
-                    flg = 1
-                splited_sentences = split_sentences_windows(paragraph['paragraph'], *args.sliding_window)
-                sents.extend(splited_sentences)
-        sents_dict = [{'text': s, 'score': 0} for s in sents]
-
+    for (eid, ename), score in sorted_entities[:args.width]:
+        paragraphs = [row for row in top_k_paragraphs
+                      if (row['entity_id'], row['entity_name']) == (eid, ename)]
+        # The highest ranked paragraph supplies the retained edge for this entity.
+        best = paragraphs[0]
         entity_info = {
-            'id': eid,
-            'name': ename,
-            'entity_score': score,
-            'topic_entities': tpc_e,
-            'relation': rel,
-            'head': h
+            'id': eid, 'name': ename, 'entity_score': score,
+            'topic_entities': best['topic_entitie'], 'topic_entity_id': best['topic_entity_id'],
+            'relation': best['relation'], 'head': best['head'],
+            'sentences': [{'text': sentence, 'score': 0} for row in paragraphs
+                          for sentence in split_sentences_windows(row['paragraph'], *args.sliding_window)],
         }
         Indepth_total_candidates.append(entity_info)
-        entity_info['sentences'] = sents_dict
         sorted_entity_list.append(entity_info)
-
 
     entities_id = [d['id'] for d in sorted_entity_list]
     relations = [d['relation'] for d in sorted_entity_list]
@@ -627,7 +618,7 @@ def para_rank_topk(question, Indepth_total_candidates, args, emb_model,k = 10):
     heads = [d['head'] for d in sorted_entity_list]
 
     if len(entities_id) ==0:
-        return False, [], [], [], [],[]
+        return False, [], [], [], [], [], []
 
     cluster_chain_of_entities = [(topics[i], relations[i], entities_name[i]) for i in range(len(entities_name))]
 
@@ -643,7 +634,7 @@ def question_clearify(question, args, clue = ''):
     else:
         return question
 
-def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluster_chain_of_entities, args, clue, final_hop=False):
+def reasoning(model_state, Indepth_total_candidates, Total_Related_Senteces, args, clue, final_hop=False):
     def num_tokens_from_string(string: str) -> int:
         """Returns the number of tokens in a text string."""
         import tiktoken
@@ -651,32 +642,14 @@ def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluste
         num_tokens = len(encoding.encode(string))
         return num_tokens
 
-    chain_prompt = '('+')\n('.join([', '.join([str(x) for x in chain]) for sublist in cluster_chain_of_entities for chain in sublist])+')'
-
-    if ('fever' or 'creak') in args.dataset:
-        check_prompt = '### Claim:' + question
-
-        if "fever" in args.dataset:
-            if args.clue_query:
-                chain_prompt += '\n' + 'clue:' + clue + '\n'
-                system_prompt = prompt_reasoning_fever_query_change_3shot_2
-            else:
-                system_prompt = prompt_reasoning_fever_3shot_2
-        else:
-            if args.clue_query:
-                chain_prompt += '\n' + 'clue:' + clue + '\n'
-                system_prompt = prompt_reasoning_creak_query_change_3shot
-            else:
-                system_prompt = vanilla_prompt_fact_check_3shot
-
-
+    if 'fever' in args.dataset:
+        check_prompt = '### Claim:' + model_state
+        system_prompt = prompt_reasoning_fever_query_change_3shot_2 if args.clue_query else prompt_reasoning_fever_3shot_2
     else:
-        check_prompt = '### Question:' + question
-        if args.clue_query:
-            chain_prompt += '\n' + 'clue:' + clue + '\n'
-            system_prompt = prompt_reasoning_qa_query_change_2shot
-        else:
-            system_prompt = prompt_reasoning_qa_2shot
+        check_prompt = '### Question:' + model_state
+        system_prompt = prompt_reasoning_qa_query_change_2shot if args.clue_query else prompt_reasoning_qa_2shot
+    if args.clue_query:
+        check_prompt += '\nclue:' + clue + '\n'
 
     sorted_sentences = Total_Related_Senteces[0:args.num_sents_for_reasoning]
     texts=[]
@@ -691,7 +664,7 @@ def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluste
         if not have_name:
             texts.append(sentence['text'])
 
-    num_tokens = num_tokens_from_string(system_prompt + "\nKnowledge Triplets:\n" + chain_prompt + '\nRetrieved sentences:\n' + '\nAnswer:')
+    num_tokens = num_tokens_from_string(system_prompt + check_prompt + "\n### Retrieved References:\n\n### Answer:")
     related_sentences_prompt = ''
     if len(texts) > 0:
         for i in range(min(args.num_sents_for_reasoning, len(texts))):
@@ -701,7 +674,7 @@ def reasoning(question, Indepth_total_candidates, Total_Related_Senteces, cluste
             else:
                 break
 
-    check_prompt += "\n### Knowledge Triplets:\n" + chain_prompt +'\n### Retrieved References:\n' + related_sentences_prompt + '\n### Answer:'
+    check_prompt += "\n### Retrieved References:\n" + related_sentences_prompt + '\n### Answer:'
 
     final_prompt = system_prompt + check_prompt
     stages = getattr(args, 'decision_stages', ())
